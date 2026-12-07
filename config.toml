@@ -1,0 +1,32 @@
+[sip]
+# Local UDP socket to bind for SIP signaling
+bind_addr = "0.0.0.0:5060"
+# Optional public IP advertised in SIP Via/Contact and SDP (auto-detected if omitted)
+# public_ip = "203.0.113.10"
+# SIP Registrar / Proxy host:port
+registrar = "172.18.0.250:5060"
+# SIP domain (defaults to registrar host if omitted)
+# domain = "sip.example.com"
+username = "1002"
+password = "1002"
+# Optional auth username if different from SIP username
+# auth_username = "1001"
+display_name = "1002"
+register_expires = 300
+register_enabled = true
+
+[fax]
+# T.30 Station ID (TSI/CSI), max 20 characters
+station_id = "Station-1002"
+# UDP port range for T.38 UDPTL media
+udptl_port_start = 40000
+udptl_port_end = 40100
+# UDPTL packet redundancy depth (0..=3)
+udptl_redundancy = 2
+session_timeout_secs = 120
+
+[web]
+bind_addr = "0.0.0.0:8080"
+
+[storage]
+data_dir = "./data"

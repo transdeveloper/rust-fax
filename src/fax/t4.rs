@@ -255,16 +255,6 @@ impl BitWriter {
         }
     }
 
-    fn total_bits(&self) -> usize {
-        self.buf.len() * 8 + (self.bits as usize)
-    }
-
-    fn write_zero_bits(&mut self, count: usize) {
-        for _ in 0..count {
-            self.write_bits(0, 1);
-        }
-    }
-
     fn write_eol(&mut self) {
         self.write_bits(0b0000_0000_0001, 12);
     }
@@ -329,7 +319,6 @@ pub fn encode_t4_1d(page: &FaxPage) -> Vec<u8> {
     w.write_eol();
 
     for y in 0..page.height {
-        let line_start_bits = w.total_bits();
         let mut x = 0usize;
         let mut is_black = false; // Every T.4 scanline starts with a white run (possibly length 0)
 
@@ -341,11 +330,6 @@ pub fn encode_t4_1d(page: &FaxPage) -> Vec<u8> {
             }
             write_run(&mut w, run, is_black);
             is_black = !is_black;
-        }
-        // ITU-T T.4 §4.1.2: pad scanline with fill 0-bits before EOL to >= 48 bits (20ms @ 2400bps)
-        let coded_bits = w.total_bits() - line_start_bits;
-        if coded_bits + 12 < 48 {
-            w.write_zero_bits(48 - (coded_bits + 12));
         }
         w.write_eol();
     }
@@ -422,12 +406,6 @@ pub fn decode_t4_1d(encoded: &[u8]) -> FaxPage {
     while let Some(b) = reader.next_bit() {
         code = (code << 1) | (b as u16);
         bit_len += 1;
-
-        // Fill zero-bits before EOL: keep bit_len clamped at 11 while all bits seen so far are 0
-        if code == 0 && bit_len > 11 {
-            bit_len = 11;
-            continue;
-        }
 
         if bit_len > 13 {
             // Lost sync: skip until next EOL
