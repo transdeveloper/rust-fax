@@ -1,0 +1,520 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>rust-fax</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      color: #111;
+      background: #fff;
+      max-width: 880px;
+      margin: 36px auto;
+      padding: 0 16px;
+      font-size: 14px;
+      line-height: 1.5;
+    }
+    h1 { font-size: 20px; margin: 0 0 4px 0; }
+    h2 { font-size: 15px; margin: 28px 0 10px 0; border-bottom: 1px solid #e5e5e5; padding-bottom: 4px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+    .muted { color: #666; }
+    .status-bar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px;
+      padding-bottom: 12px; border-bottom: 1px solid #e5e5e5;
+    }
+    .ok { color: #15803d; }
+    .err { color: #b91c1c; }
+    .warn { color: #a16207; }
+
+    form { display: flex; flex-direction: column; gap: 10px; max-width: 480px; }
+    label { font-weight: 600; font-size: 13px; display: block; margin-bottom: 3px; }
+    input[type="text"], textarea {
+      width: 100%; box-sizing: border-box;
+      border: 1px solid #ccc; border-radius: 3px; padding: 6px 8px;
+      font-family: inherit; font-size: 14px;
+    }
+    textarea { min-height: 80px; resize: vertical; }
+    button {
+      background: #111; color: #fff; border: 1px solid #111; border-radius: 3px;
+      padding: 6px 12px; font-size: 13px; cursor: pointer; width: fit-content;
+    }
+    button:hover { background: #333; }
+    button:disabled { opacity: 0.5; cursor: default; }
+    button.link {
+      background: none; border: none; color: #0969da; padding: 0; font-size: 13px; text-decoration: underline;
+    }
+    button.link.danger { color: #b91c1c; }
+
+    .filters { display: flex; gap: 12px; margin-bottom: 10px; font-size: 13px; }
+    .filters a { color: #0969da; text-decoration: none; cursor: pointer; }
+    .filters a.active { font-weight: 700; color: #111; text-decoration: underline; }
+
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { text-align: left; padding: 7px 6px; border-bottom: 1px solid #eee; vertical-align: top; }
+    th { font-weight: 600; color: #555; border-bottom: 1px solid #ddd; }
+    .actions { display: flex; gap: 10px; white-space: nowrap; }
+    .actions a { color: #0969da; text-decoration: underline; }
+
+    .pbar-wrap { margin-top: 4px; min-width: 130px; }
+    .pbar {
+      width: 100%; height: 6px; background: #eee; border: 1px solid #ddd; overflow: hidden;
+    }
+    .pbar-fill {
+      height: 100%; background: #111; transition: width 0.25s linear;
+    }
+    .pbar-fill.ok-bg { background: #15803d; }
+    .pbar-fill.err-bg { background: #b91c1c; }
+    .pbar-label { font-size: 11px; color: #555; margin-top: 2px; }
+
+    /* Clean popup modal for PDF viewer */
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(0, 0, 0, 0.45);
+      display: none; align-items: center; justify-content: center;
+      padding: 20px; z-index: 100;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal-box {
+      background: #fff; border: 1px solid #ccc; width: 92vw; max-width: 900px; height: 86vh;
+      display: flex; flex-direction: column; box-shadow: 0 8px 30px rgba(0, 0, 0, 0.2);
+    }
+    .modal-bar {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 8px 12px; background: #f7f7f7; border-bottom: 1px solid #ddd; font-size: 13px;
+    }
+    .modal-bar-actions { display: flex; gap: 12px; align-items: center; }
+    .modal-bar a { color: #0969da; text-decoration: underline; }
+    .modal-box iframe { flex: 1; width: 100%; border: none; display: block; background: #fff; }
+  </style>
+</head>
+<body>
+  <div class="status-bar">
+    <div>
+      <h1>rust-fax</h1>
+      <div id="sipMeta" class="mono muted">Loading...</div>
+    </div>
+    <div>
+      <span id="regText" class="mono">...</span>
+      &nbsp;<button class="link" onclick="reregister()">re-register</button>
+    </div>
+  </div>
+
+  <h2>Send Fax</h2>
+  <form onsubmit="sendFax(event)">
+    <div>
+      <label for="toInput">To (number or SIP URI)</label>
+      <input id="toInput" type="text" placeholder="1002 or sip:1002@172.18.0.250:5060" required />
+    </div>
+    <div>
+      <label for="fileInput">File (PNG, JPEG, PDF, TXT)</label>
+      <input id="fileInput" type="file" accept=".png,.jpg,.jpeg,.pdf,.txt,image/png,image/jpeg,application/pdf,text/plain" />
+    </div>
+    <div>
+      <label for="textInput">Or plain text</label>
+      <textarea id="textInput" placeholder="Optional text message if no file is attached"></textarea>
+    </div>
+    <div style="display:flex; align-items:center; gap:12px;">
+      <button id="sendBtn" type="submit">Send</button>
+      <span id="sendMsg" class="muted"></span>
+    </div>
+  </form>
+
+  <h2>Faxes</h2>
+  <div class="filters">
+    <a class="active" onclick="setFilter('all', this)">All</a>
+    <a onclick="setFilter('inbound', this)">Inbox</a>
+    <a onclick="setFilter('outbound', this)">Sent</a>
+  </div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>Dir</th>
+        <th>Remote</th>
+        <th>Status / Progress</th>
+        <th>Pages</th>
+        <th>Time</th>
+        <th>PDF</th>
+      </tr>
+    </thead>
+    <tbody id="faxTable">
+      <tr><td colspan="6" class="muted">Loading...</td></tr>
+    </tbody>
+  </table>
+
+  <div id="viewerModal" class="modal-backdrop" onclick="if(event.target===this) closeViewer()">
+    <div class="modal-box">
+      <div class="modal-bar">
+        <span id="viewerTitle" class="mono"></span>
+        <div class="modal-bar-actions">
+          <a id="viewerDownload" href="#">download</a>
+          <button class="link" onclick="closeViewer()">close</button>
+        </div>
+      </div>
+      <iframe id="pdfFrame" src="about:blank"></iframe>
+    </div>
+  </div>
+
+  <script>
+    let currentFilter = 'all';
+    const faxMap = new Map();
+    let lastSipKey = null;
+    let ws = null;
+    let reconnectDelayMs = 1000;
+    let reconnectTimer = null;
+
+    function matchesFilter(f) {
+      return currentFilter === 'all' || f.direction === currentFilter;
+    }
+
+    function faxSignature(f) {
+      return JSON.stringify([
+        f.direction,
+        f.status,
+        f.remote_uri,
+        f.remote_station_id,
+        f.pages,
+        f.progress,
+        f.stage,
+        f.eta_secs,
+        f.created_at,
+        f.completed_at,
+        f.error,
+        f.pdf_filename,
+      ]);
+    }
+
+    function renderSipStatus(sip) {
+      const key = JSON.stringify(sip);
+      if (key === lastSipKey) return;
+      lastSipKey = key;
+
+      document.getElementById('sipMeta').textContent =
+        `${sip.contact_uri} -> ${sip.registrar}`;
+
+      const txt = document.getElementById('regText');
+      const reg = sip.registration;
+      txt.className = 'mono';
+      if (reg.state === 'registered') {
+        txt.classList.add('ok');
+        txt.textContent = `registered (${sip.username})`;
+      } else if (reg.state === 'registering') {
+        txt.classList.add('warn');
+        txt.textContent = 'registering...';
+      } else if (reg.state === 'disabled') {
+        txt.classList.add('muted');
+        txt.textContent = 'registration disabled';
+      } else if (reg.state === 'failed') {
+        txt.classList.add('err');
+        txt.textContent = `failed: ${reg.reason}`;
+      } else {
+        txt.classList.add('warn');
+        txt.textContent = 'unregistered';
+      }
+    }
+
+    async function reregister() {
+      await fetch('/api/sip/reregister', { method: 'POST' });
+    }
+
+    function setFilter(filter, el) {
+      if (currentFilter === filter) return;
+      currentFilter = filter;
+      document.querySelectorAll('.filters a').forEach(a => a.classList.remove('active'));
+      el.classList.add('active');
+      renderFilteredTable();
+    }
+
+    function isActiveStatus(s) {
+      return s !== 'completed' && s !== 'failed';
+    }
+
+    function formatEta(secs) {
+      if (secs == null || secs < 0) return '';
+      if (secs < 60) return `${secs}s`;
+      const m = Math.floor(secs / 60);
+      const s = secs % 60;
+      return `${m}m ${s}s`;
+    }
+
+    function formatProgressLabel(f, pct) {
+      const base = f.stage ? `${f.stage} (${pct}%)` : `${pct}%`;
+      if (isActiveStatus(f.status) && f.eta_secs != null) {
+        return `${base} · ETA ${formatEta(f.eta_secs)}`;
+      }
+      return base;
+    }
+
+    function buildFaxRowCells(f) {
+      const time = new Date(f.created_at).toLocaleString();
+      const station = f.remote_station_id ? ` <span class="muted">(${esc(f.remote_station_id)})</span>` : '';
+      const err = f.error ? `<div class="err">${esc(f.error)}</div>` : '';
+      const statusCls = f.status === 'completed' ? 'ok' : (f.status === 'failed' ? 'err' : 'warn');
+      const pct = Math.max(0, Math.min(100, Number(f.progress || 0)));
+      const fillCls = f.status === 'completed' ? 'ok-bg' : (f.status === 'failed' ? 'err-bg' : '');
+      const stageTxt = esc(formatProgressLabel(f, pct));
+      const progressHtml = (isActiveStatus(f.status) || pct > 0) ? `
+        <div class="pbar-wrap">
+          <div class="pbar"><div class="pbar-fill ${fillCls}" style="width:${pct}%"></div></div>
+          <div class="pbar-label mono">${stageTxt}</div>
+        </div>
+      ` : '';
+      const pdfLinks = f.pdf_filename ? `
+        <button class="link" onclick="viewPdf('${f.id}', '${esc(f.remote_uri)}')">view</button>
+        <a href="/api/faxes/${f.id}/pdf?download=1">download</a>
+      ` : '';
+      return `
+        <td>${f.direction}</td>
+        <td><span class="mono">${esc(f.remote_uri)}</span>${station}${err}</td>
+        <td>
+          <span class="${statusCls}">${f.status}</span>
+          ${progressHtml}
+        </td>
+        <td>${f.pages}</td>
+        <td class="muted">${esc(time)}</td>
+        <td>
+          <div class="actions">
+            ${pdfLinks}
+            <button class="link danger" onclick="deleteFax('${f.id}')">delete</button>
+          </div>
+        </td>
+      `;
+    }
+
+    function ensureEmptyRow() {
+      const tbody = document.getElementById('faxTable');
+      if (!tbody.querySelector('tr[data-fax-id]')) {
+        tbody.innerHTML = '<tr class="empty-row"><td colspan="6" class="muted">No faxes.</td></tr>';
+      }
+    }
+
+    function clearEmptyRow() {
+      const tbody = document.getElementById('faxTable');
+      const placeholder = tbody.querySelector('tr:not([data-fax-id])');
+      if (placeholder) placeholder.remove();
+    }
+
+    function insertRowSorted(tbody, tr, createdAt) {
+      const ts = new Date(createdAt).getTime();
+      const rows = tbody.querySelectorAll('tr[data-fax-id]');
+      for (const existing of rows) {
+        const existingTs = Number(existing.dataset.createdAt || 0);
+        if (ts > existingTs) {
+          tbody.insertBefore(tr, existing);
+          return;
+        }
+      }
+      tbody.appendChild(tr);
+    }
+
+    function upsertFax(f) {
+      const prev = faxMap.get(f.id);
+      const nextSig = faxSignature(f);
+      const unchanged = prev && prev._sig === nextSig;
+      faxMap.set(f.id, { ...f, _sig: nextSig });
+
+      const tbody = document.getElementById('faxTable');
+      const existingRow = tbody.querySelector(`tr[data-fax-id="${CSS.escape(f.id)}"]`);
+
+      if (!matchesFilter(f)) {
+        if (existingRow) {
+          existingRow.remove();
+          ensureEmptyRow();
+        }
+        return;
+      }
+
+      if (existingRow) {
+        if (unchanged) return;
+        existingRow.dataset.createdAt = String(new Date(f.created_at).getTime());
+        const canPatchProgressOnly = prev &&
+          prev.direction === f.direction &&
+          prev.status === f.status &&
+          prev.remote_uri === f.remote_uri &&
+          prev.remote_station_id === f.remote_station_id &&
+          prev.pages === f.pages &&
+          prev.error === f.error &&
+          prev.pdf_filename === f.pdf_filename;
+        const fill = canPatchProgressOnly ? existingRow.querySelector('.pbar-fill') : null;
+        const label = canPatchProgressOnly ? existingRow.querySelector('.pbar-label') : null;
+        if (fill && label) {
+          const pct = Math.max(0, Math.min(100, Number(f.progress || 0)));
+          fill.style.width = `${pct}%`;
+          label.textContent = formatProgressLabel(f, pct);
+        } else {
+          existingRow.innerHTML = buildFaxRowCells(f);
+        }
+        return;
+      }
+
+      clearEmptyRow();
+      const tr = document.createElement('tr');
+      tr.dataset.faxId = f.id;
+      tr.dataset.createdAt = String(new Date(f.created_at).getTime());
+      tr.innerHTML = buildFaxRowCells(f);
+      insertRowSorted(tbody, tr, f.created_at);
+    }
+
+    function removeFax(id) {
+      if (!faxMap.delete(id)) return;
+      const tbody = document.getElementById('faxTable');
+      const existingRow = tbody.querySelector(`tr[data-fax-id="${CSS.escape(id)}"]`);
+      if (existingRow) {
+        existingRow.remove();
+        ensureEmptyRow();
+      }
+    }
+
+    function renderFilteredTable() {
+      const tbody = document.getElementById('faxTable');
+      const items = Array.from(faxMap.values())
+        .filter(matchesFilter)
+        .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+
+      if (!items.length) {
+        tbody.innerHTML = '<tr class="empty-row"><td colspan="6" class="muted">No faxes.</td></tr>';
+        return;
+      }
+
+      tbody.innerHTML = '';
+      for (const f of items) {
+        const tr = document.createElement('tr');
+        tr.dataset.faxId = f.id;
+        tr.dataset.createdAt = String(new Date(f.created_at).getTime());
+        tr.innerHTML = buildFaxRowCells(f);
+        tbody.appendChild(tr);
+      }
+    }
+
+    function applySnapshot(sip, faxes) {
+      renderSipStatus(sip);
+      const nextIds = new Set(faxes.map(f => f.id));
+
+      for (const id of Array.from(faxMap.keys())) {
+        if (!nextIds.has(id)) {
+          removeFax(id);
+        }
+      }
+      for (const f of faxes) {
+        upsertFax(f);
+      }
+      ensureEmptyRow();
+    }
+
+    function connectWebSocket() {
+      if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+      }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${location.host}/ws`);
+
+      ws.onopen = () => {
+        reconnectDelayMs = 1000;
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'snapshot') {
+            applySnapshot(msg.sip, msg.faxes);
+          } else if (msg.type === 'sip_status') {
+            renderSipStatus(msg.sip);
+          } else if (msg.type === 'fax_upsert') {
+            upsertFax(msg.fax);
+          } else if (msg.type === 'fax_deleted') {
+            removeFax(msg.id);
+          }
+        } catch (e) {
+          console.error('Invalid WebSocket message', e);
+        }
+      };
+
+      ws.onclose = () => {
+        ws = null;
+        const delay = reconnectDelayMs;
+        reconnectDelayMs = Math.min(reconnectDelayMs * 2, 10000);
+        reconnectTimer = setTimeout(connectWebSocket, delay);
+      };
+
+      ws.onerror = () => {
+        if (ws) ws.close();
+      };
+    }
+
+    async function sendFax(ev) {
+      ev.preventDefault();
+      const btn = document.getElementById('sendBtn');
+      const msg = document.getElementById('sendMsg');
+      const to = document.getElementById('toInput').value.trim();
+      const fileInput = document.getElementById('fileInput');
+      const text = document.getElementById('textInput').value;
+
+      if (!fileInput.files.length && !text.trim()) {
+        msg.className = 'err';
+        msg.textContent = 'Select a file or enter text.';
+        return;
+      }
+
+      const fd = new FormData();
+      fd.append('to', to);
+      if (fileInput.files.length) {
+        fd.append('file', fileInput.files[0]);
+      } else {
+        fd.append('text', text);
+      }
+
+      btn.disabled = true;
+      msg.className = 'muted';
+      msg.textContent = 'Sending...';
+
+      try {
+        const res = await fetch('/api/faxes/send', { method: 'POST', body: fd });
+        const body = await res.json();
+        if (!res.ok) {
+          msg.className = 'err';
+          msg.textContent = body.error || 'Failed';
+        } else {
+          msg.className = 'ok';
+          msg.textContent = `Queued (${body.pages}p)`;
+          fileInput.value = '';
+          document.getElementById('textInput').value = '';
+        }
+      } catch (e) {
+        msg.className = 'err';
+        msg.textContent = 'Network error';
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    function viewPdf(id, remote) {
+      document.getElementById('viewerTitle').textContent = `${remote} — ${id}.pdf`;
+      document.getElementById('viewerDownload').href = `/api/faxes/${id}/pdf?download=1`;
+      document.getElementById('pdfFrame').src = `/api/faxes/${id}/pdf`;
+      document.getElementById('viewerModal').classList.add('open');
+    }
+
+    function closeViewer() {
+      document.getElementById('viewerModal').classList.remove('open');
+      document.getElementById('pdfFrame').src = 'about:blank';
+    }
+
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') closeViewer();
+    });
+
+    async function deleteFax(id) {
+      await fetch(`/api/faxes/${id}`, { method: 'DELETE' });
+    }
+
+    function esc(s) {
+      return String(s).replace(/[&<>"']/g, c => ({
+        '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+      }[c]));
+    }
+
+    connectWebSocket();
+  </script>
+</body>
+</html>
