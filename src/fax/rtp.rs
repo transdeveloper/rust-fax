@@ -2,7 +2,7 @@ use crate::fax::{FaxPage, ProgressTx};
 use crate::fax::t30::{HdlcFrame, ReceivedFax, SendFaxResult, fcf};
 use crate::fax::t4::{decode_t4_1d, encode_t4_1d};
 use crate::fax::v21::{V21Demodulator, modulate_v21_hdlc};
-use crate::fax::v27::{demodulate_v27_2400, modulate_v27_2400_long};
+use crate::fax::v27::{demodulate_v27_2400, modulate_v27_2400_long, modulate_v27_2400_short};
 use crate::sip::FaxMediaMode;
 use rand::Rng;
 
@@ -645,7 +645,6 @@ pub async fn send_fax_audio(
     append_tone(&mut cng_cycle, 1100.0, 500, 10000.0);
     append_silence(&mut cng_cycle, 2000);
 
-    let mut remote_dis_fif: Vec<u8> = Vec::new();
     info!("Playing CNG 1100 Hz and negotiating V.21 T.30 over RTP (PT={audio_pt}) with {remote_addr}");
     progress.report(12, "calling (CNG)");
     loop {
@@ -669,10 +668,7 @@ pub async fn send_fax_audio(
                         remote_station_id = Some(id);
                     }
                 }
-                fcf::DIS => {
-                    remote_dis_fif = f.fif.clone();
-                    got_dis = true;
-                }
+                fcf::DIS => got_dis = true,
                 fcf::DCN => anyhow::bail!("remote sent DCN"),
                 _ => {}
             }
@@ -689,15 +685,11 @@ pub async fn send_fax_audio(
         let _ = rtp.play_samples_collecting(&quiet, &bye_rx).await;
     }
 
-    // 2. Build DCS intersected with remote DIS capabilities:
-    // - Byte 1: Group 3 (0x02), V.27ter 2400bps (0x00), Fine 196dpi (0x40 if DIS supports it)
-    // - Byte 2: A4 1728px (0x00), Unlimited/B4 length (intersect 0x0C with DIS), 20ms min scanline (0x00)
-    let dis_b1 = remote_dis_fif.get(1).copied().unwrap_or(0);
-    let dis_b2 = remote_dis_fif.get(2).copied().unwrap_or(0);
-    let dcs_b1 = 0x02 | (dis_b1 & 0x40);
-    let dcs_b2 = dis_b2 & 0x08;
+    // 2. Send TSI + DCS (X=0 per ITU-T T.30 §5.3.6.1 Note 1 for calling station responding to DIS;
+    // Group 3 bit 10 = 0x02, V.27ter 2400bps, T.4 1D MH, A4 1728px, 0ms min scanline)
+    // followed by 75ms silence + TCF (1.5s of 0x00s)
     let tsi = HdlcFrame::station_id(fcf::TSI, station_id);
-    let dcs = HdlcFrame::new(fcf::DCS, true, vec![0x00, dcs_b1, dcs_b2]);
+    let dcs = HdlcFrame::new(fcf::DCS, true, vec![0x00, 0x02, 0x70]);
     let v21_dcs_audio = modulate_v21_hdlc(&[tsi.clone(), dcs.clone()]);
     let mut tcf_audio = Vec::new();
     append_silence(&mut tcf_audio, 75);
@@ -745,24 +737,20 @@ pub async fn send_fax_audio(
         }
     }
 
-    // 3. Modulate and send each page using V.27ter 2400bps (always Long Training per ITU-T T.30)
+    // 3. Modulate and send each page using V.27ter 2400bps
     let total_pages = pages.len();
-    let mut idx = 0usize;
-    let mut rtn_retries = 0usize;
-    while idx < total_pages {
-        let page = &pages[idx];
+    for (idx, page) in pages.iter().enumerate() {
         let is_last = idx + 1 == total_pages;
         let start_pct = (35 + (idx * 57) / total_pages) as u8;
         let end_pct = (35 + ((idx + 1) * 57) / total_pages) as u8;
         let label = format!("sending page {}/{}", idx + 1, total_pages);
         progress.report(start_pct, label.clone());
 
-        // Wait 250ms after CFR/MCF so remote finishes trailing V.21 flags and enables V.27ter rx
         let t4 = encode_t4_1d(page);
         let mut page_audio = Vec::new();
-        append_silence(&mut page_audio, 250);
-        page_audio.extend_from_slice(&modulate_v27_2400_long(&t4));
-        append_silence(&mut page_audio, 80);
+        append_silence(&mut page_audio, 75);
+        page_audio.extend_from_slice(&modulate_v27_2400_short(&t4));
+        append_silence(&mut page_audio, 75);
         rtp.play_samples_with_progress(
             &page_audio,
             &bye_rx,
@@ -778,9 +766,7 @@ pub async fn send_fax_audio(
 
         let post_fcf = if is_last { fcf::EOP } else { fcf::MPS };
         let post_audio = modulate_v21_hdlc(&[HdlcFrame::new(post_fcf, true, Vec::new())]);
-        let mut page_outcome = None;
-
-        for _post_try in 0..3 {
+        loop {
             if *bye_rx.borrow() {
                 break;
             }
@@ -791,60 +777,18 @@ pub async fn send_fax_audio(
             if frames.is_empty() {
                 frames = rtp.wait_for_hdlc(Duration::from_millis(3000), &bye_rx).await?;
             }
+            let mut got_mcf = false;
             for f in frames {
                 info!("Audio fax rx V.21 frame (post-page): fcf=0x{:02X}", f.fcf);
-                let base = fcf::base(f.fcf);
-                if matches!(base, fcf::MCF | fcf::RTP | fcf::RTN | fcf::DCN) {
-                    page_outcome = Some(base);
+                if fcf::base(f.fcf) == fcf::MCF {
+                    got_mcf = true;
                 }
             }
-            if page_outcome.is_some() {
+            if got_mcf {
                 break;
             }
         }
-
-        match page_outcome {
-            Some(fcf::MCF) => {
-                info!("Sent audio fax page {}/{} (MCF confirmed)", idx + 1, total_pages);
-                idx += 1;
-                rtn_retries = 0;
-            }
-            Some(fcf::RTP) => {
-                info!("Sent audio fax page {}/{} (RTP confirmed)", idx + 1, total_pages);
-                idx += 1;
-                rtn_retries = 0;
-                if idx < total_pages {
-                    // Retrain before next page per ITU-T T.30
-                    let mut quiet = Vec::new();
-                    append_silence(&mut quiet, 220);
-                    let _ = rtp.play_samples_collecting(&quiet, &bye_rx).await;
-                    let _ = rtp.play_samples_collecting(&v21_dcs_audio, &bye_rx).await?;
-                    let _ = rtp.play_samples_collecting(&tcf_audio, &bye_rx).await?;
-                    let _ = rtp.wait_for_hdlc(Duration::from_millis(3000), &bye_rx).await?;
-                }
-            }
-            Some(fcf::RTN) => {
-                rtn_retries += 1;
-                if rtn_retries >= 3 {
-                    anyhow::bail!("remote rejected page {} three times (RTN)", idx + 1);
-                }
-                info!("Remote requested retrain + page retransmit (RTN #{rtn_retries}); retraining");
-                let mut quiet = Vec::new();
-                append_silence(&mut quiet, 220);
-                let _ = rtp.play_samples_collecting(&quiet, &bye_rx).await;
-                let _ = rtp.play_samples_collecting(&v21_dcs_audio, &bye_rx).await?;
-                let mut frames = rtp.play_samples_collecting(&tcf_audio, &bye_rx).await?;
-                if frames.is_empty() {
-                    frames = rtp.wait_for_hdlc(Duration::from_millis(3000), &bye_rx).await?;
-                }
-                let got_cfr = frames.iter().any(|f| fcf::base(f.fcf) == fcf::CFR);
-                if !got_cfr {
-                    anyhow::bail!("failed to obtain CFR after RTN retrain");
-                }
-            }
-            Some(fcf::DCN) => anyhow::bail!("remote sent DCN after page"),
-            _ => anyhow::bail!("audio fax send timed out waiting for MCF"),
-        }
+        info!("Sent audio fax page {}/{}", idx + 1, pages.len());
     }
 
     let dcn = modulate_v21_hdlc(&[HdlcFrame::new(fcf::DCN, true, Vec::new())]);

@@ -462,7 +462,6 @@ pub async fn send_fax(
     let mut remote_station_id: Option<String> = None;
     progress.report(12, "negotiating (T.38 CNG)");
 
-    let mut remote_dis_fif: Vec<u8> = Vec::new();
     // Send CNG while waiting for CSI + DIS from receiver
     tx.send_ifp(&IfpPacket::T30Indicator(T30Indicator::Cng))
         .await?;
@@ -493,10 +492,7 @@ pub async fn send_fax(
                                 remote_station_id = Some(id);
                             }
                         }
-                        fcf::DIS => {
-                            remote_dis_fif = frame.fif.clone();
-                            got_dis = true;
-                        }
+                        fcf::DIS => got_dis = true,
                         fcf::DCN => anyhow::bail!("remote sent DCN"),
                         _ => {}
                     }
@@ -508,12 +504,10 @@ pub async fn send_fax(
         }
     }
 
-    // Send TSI + DCS (X=0 per ITU-T T.30 §5.3.6.1 Note 1, intersected with remote DIS), wait for CFR
+    // Send TSI + DCS (X=0 per ITU-T T.30 §5.3.6.1 Note 1 for station responding to DIS), wait for CFR
     progress.report(22, "negotiating (T.38 DCS)");
-    let dis_b1 = remote_dis_fif.get(1).copied().unwrap_or(0);
-    let dis_b2 = remote_dis_fif.get(2).copied().unwrap_or(0);
     let tsi = HdlcFrame::station_id(fcf::TSI, station_id);
-    let dcs = HdlcFrame::new(fcf::DCS, true, vec![0x00, 0x02 | (dis_b1 & 0x40), dis_b2 & 0x08]);
+    let dcs = HdlcFrame::new(fcf::DCS, true, vec![0x00, 0x02, 0x70]);
     tx.send_hdlc_frames(&[tsi.clone(), dcs.clone()]).await?;
     let mut last_dcs = tokio::time::Instant::now();
 
